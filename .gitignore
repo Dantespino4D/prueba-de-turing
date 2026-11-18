@@ -40,5 +40,18 @@ Thumbs.db
 *.log
 nohup.out
 config.production.yaml
-*.bak
 fase3.tar.gz
+experimentos/resultados/
+experimentos/sesiones/
+
+## Respaldos
+*.bak*
+
+## Lectura a ciegas
+clave.txt
+ciego_clave.json
+ciego_vista.txt
+
+## Herramientas locales
+.bob/
+*.skill

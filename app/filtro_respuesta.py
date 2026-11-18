@@ -81,6 +81,7 @@ def limpiar_respuesta(texto: str, max_words: int = 18, minusculas: bool = True,
     t = t.replace("¿", "").replace("¡", "")
     t = re.sub(r"\s+([?!.,])", r"\1", t)          # "hola ?" -> "hola?"
     t = re.sub(r"([?!]){2,}", r"\1", t)             # "??" -> "?"
+    t = re.sub(r"[,;:]+\s*([?!])", r"\1", t)        # "no entiendo,?" -> "no entiendo?"
     # Españolismos -> mexicano
     for pat, rep in ESPANOLISMOS:
         t = re.sub(pat, rep, t, flags=re.IGNORECASE)
