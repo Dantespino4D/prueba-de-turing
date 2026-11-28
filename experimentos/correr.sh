@@ -5,7 +5,8 @@
 #   ./correr.sh penalizacion 0.6     (0.6 = la temperatura elegida en la etapa anterior)
 #   ./correr.sh calidez 0.6
 #   ./correr.sh contexto 0.6
-# Variables opcionales: URL (http://127.0.0.1:8085), MAX_SES (12), MAX_TURNOS (70), PY (python3)
+# Variables opcionales: URL (http://127.0.0.1:8085), MAX_SES (12), MAX_TURNOS (70), PY (python3),
+#   PROMPT_BASE (prompts/sin_regla.txt), PROMPT_PRES (prompts/presentacion.txt)
 set -u
 cd "$(dirname "$0")" || exit 1
 PY="${PY:-python3}"
@@ -16,8 +17,8 @@ OUT=resultados
 mkdir -p "$OUT"
 ETAPA="${1:-}"
 TEMP="${2:-0.6}"
-BASE=prompts/sin_regla.txt
-PRES=prompts/presentacion.txt
+BASE="${PROMPT_BASE:-prompts/sin_regla.txt}"
+PRES="${PROMPT_PRES:-prompts/presentacion.txt}"
 FILTRO=../app/filtro_respuesta.py
 
 ls sesiones/*.json >/dev/null 2>&1 || { echo "ERROR: no hay .json en experimentos/sesiones"; exit 2; }
