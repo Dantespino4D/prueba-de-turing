@@ -82,6 +82,8 @@ _signer = URLSafeTimedSerializer(config.app.secret_key)
 # porque el WS estaba cerrado. Se reenvían cuando el profesor reconecta.
 # Lista de dicts: {"index": int, "content": str}  (index en session.history)
 _pending_professor_deliveries: list[dict] = []
+# B3: tarea de abandono (guardado tras 90 s sin reconexión ni voto)
+_abandon_task: asyncio.Task | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -264,6 +266,13 @@ async def professor_ws(websocket: WebSocket):
     session_manager.professor_ws = websocket
     print("[ws/profesor] Conectado")
 
+    # B3: cancelar tarea de abandono si estaba corriendo (reconexión del profesor)
+    global _abandon_task
+    if _abandon_task is not None and not _abandon_task.done():
+        _abandon_task.cancel()
+        _abandon_task = None
+        print("[ws/profesor] Tarea de abandono cancelada por reconexión")
+
     # Avisar al panel que el profesor está conectado
     await _notify_professor_status(True)
 
@@ -427,6 +436,38 @@ async def professor_ws(websocket: WebSocket):
         print("[ws/profesor] Desconectado")
         session_manager.professor_ws = None
         await _notify_professor_status(False)
+        # B3: iniciar temporizador de abandono (90 s) si la sesión sigue activa sin voto
+        sess = session_manager.session
+        if sess is not None and sess.state in (SessionState.ACTIVE, SessionState.VOTING) and sess.professor_vote is None:
+            # Cancelar cualquier temporizador anterior antes de crear uno nuevo:
+            # si no, un temporizador viejo puede cerrar la sesión antes de tiempo.
+            if _abandon_task is not None and not _abandon_task.done():
+                _abandon_task.cancel()
+            _abandon_task = asyncio.create_task(_abandon_timer(sess.session_id))
+
+
+async def _abandon_timer(session_id: str):
+    """
+    B3: si el profesor no vuelve en 90 s y no ha votado, guarda la sesión
+    con end_reason="abandono".
+    """
+    await asyncio.sleep(90)
+    sess = session_manager.session
+    if sess is None or sess.session_id != session_id:
+        return  # La sesión cambió o fue reseteada
+    if session_manager.professor_ws is not None:
+        return  # El profesor ya volvió; no hay abandono
+    if sess.professor_vote is not None:
+        return  # Ya votó antes de los 90 s
+    if sess.state in (SessionState.ACTIVE, SessionState.VOTING):
+        print(f"[abandon] Profesor ausente 90 s — guardando con end_reason=abandono")
+        sess.end_time = time.time()
+        sess.end_reason = "abandono"
+        # B3 bug fix: marcar la sesión como terminada para que el profesor
+        # no pueda reingresar a una sesión ya guardada como abandono.
+        sess.state = SessionState.FINISHED
+        sess.add_event("abandono")
+        await session_manager.save_history()
 
 
 async def _respond_as_ai(ws: WebSocket, sess, burst_size: int = 1):
@@ -444,6 +485,10 @@ async def _respond_as_ai(ws: WebSocket, sess, burst_size: int = 1):
     """
     original_deliver = session_manager.deliver_human_response
     ai_task: asyncio.Task | None = None
+
+    # B3: marcar respuesta en curso
+    session_manager.response_in_progress = True
+    session_manager.response_done_event.clear()
 
     # Pausa de lectura
     read_wait = reading_delay()
@@ -578,6 +623,9 @@ async def _respond_as_ai(ws: WebSocket, sess, burst_size: int = 1):
     finally:
         session_manager.deliver_human_response = original_deliver
         await _set_model_busy(False)
+        # B3: señalar que la respuesta terminó (o fue cancelada)
+        session_manager.response_in_progress = False
+        session_manager.response_done_event.set()
 
 
 async def _respond_as_human(ws: WebSocket, sess, burst_size: int = 1):
@@ -594,6 +642,10 @@ async def _respond_as_human(ws: WebSocket, sess, burst_size: int = 1):
     Ráfaga: se notifica al cómplice UNA sola vez por ráfaga.
     Mensajes nuevos que llegan durante la espera solo añaden al historial; no re-notifican.
     """
+    # B3: marcar respuesta en curso
+    session_manager.response_in_progress = True
+    session_manager.response_done_event.clear()
+
     if session_manager.panel_ws:
         await _send(session_manager.panel_ws, {
             "type": "your_turn",
@@ -607,6 +659,9 @@ async def _respond_as_human(ws: WebSocket, sess, burst_size: int = 1):
         # Nuevo mensaje durante la espera del cómplice: limpiar y propagar
         await _send_typing_off()
         print("[respond_as_human] Cancelado por nueva ráfaga")
+        # B3: limpiar flag de respuesta en curso
+        session_manager.response_in_progress = False
+        session_manager.response_done_event.set()
         raise
     elapsed = time.monotonic() - t0
 
@@ -675,6 +730,9 @@ async def _respond_as_human(ws: WebSocket, sess, burst_size: int = 1):
                                     source="ia_fallback",
                                     delay_applied_s=extra_wait,
                                     burst_size=burst_size)
+        # B3: limpiar flag de respuesta en curso
+        session_manager.response_in_progress = False
+        session_manager.response_done_event.set()
         return
 
     # --- Camino normal: el cómplice respondió a tiempo ---
@@ -694,6 +752,9 @@ async def _respond_as_human(ws: WebSocket, sess, burst_size: int = 1):
     # A1: source=humano, retraso aplicado
     await _deliver_response(ws, human_text, sess, source="humano", delay_applied_s=extra,
                             burst_size=burst_size)
+    # B3: limpiar flag de respuesta en curso
+    session_manager.response_in_progress = False
+    session_manager.response_done_event.set()
 
 
 async def _send_typing_off():
@@ -736,6 +797,8 @@ async def _deliver_response(
         text = filtered
 
     # Fix 3: PRIMERO guardar en historial, LUEGO intentar enviar
+    # B3: si el voto ya fue registrado, marcar after_vote=True en este mensaje
+    _after_vote = True if (sess and sess.state == SessionState.FINISHED and sess.professor_vote is not None) else None
     await session_manager.add_message(
         "interlocutor", text,
         source=source,
@@ -743,39 +806,44 @@ async def _deliver_response(
         delay_applied_s=delay_applied_s,
         text_raw=text_raw,
         burst_size=burst_size,
+        after_vote=_after_vote,
     )
 
-    # Enviar al profesor (incluye burst_size para debugging/logging del cliente)
-    prof_ws = session_manager.professor_ws
-    delivered = False
-    if prof_ws is not None:
-        try:
-            await prof_ws.send_json({
-                "type": "message",
-                "role": "interlocutor",
-                "content": text,
-                "burst_size": burst_size,
-            })
-            delivered = True
-        except Exception:
-            delivered = False
+    # B3: no entregar al profesor si el mensaje llegó después del voto
+    if _after_vote:
+        print(f"[deliver] Mensaje after_vote — no enviado al profesor: {text[:60]!r}")
+    else:
+        # Enviar al profesor (incluye burst_size para debugging/logging del cliente)
+        prof_ws = session_manager.professor_ws
+        delivered = False
+        if prof_ws is not None:
+            try:
+                await prof_ws.send_json({
+                    "type": "message",
+                    "role": "interlocutor",
+                    "content": text,
+                    "burst_size": burst_size,
+                })
+                delivered = True
+            except Exception:
+                delivered = False
 
-    if not delivered:
-        # Fix 3: WS cerrado — encolar para reenvío al reconectar y avisar al panel
-        _pending_professor_deliveries.append({"content": text})
-        if sess:
-            sess.add_event("entrega_fallida")
-        print(f"[deliver] Mensaje encolado para reenvío: {text[:60]!r}")
-        if session_manager.panel_ws:
-            await _send(session_manager.panel_ws, {
-                "type": "error",
-                "message": "Mensaje no pudo entregarse al profesor (WS caído). Se reenviará al reconectar.",
-            })
+        if not delivered:
+            # Fix 3: WS cerrado — encolar para reenvío al reconectar y avisar al panel
+            _pending_professor_deliveries.append({"content": text})
+            if sess:
+                sess.add_event("entrega_fallida")
+            print(f"[deliver] Mensaje encolado para reenvío: {text[:60]!r}")
+            if session_manager.panel_ws:
+                await _send(session_manager.panel_ws, {
+                    "type": "error",
+                    "message": "Mensaje no pudo entregarse al profesor (WS caído). Se reenviará al reconectar.",
+                })
 
-    # Fix 6: señal para que el frontend del profesor habilite el input
-    # (se envía siempre; si el WS está caído, lo procesará al reconectar junto con el historial)
-    if session_manager.professor_ws:
-        await _send(session_manager.professor_ws, {"type": "input_enabled"})
+        # Fix 6: señal para que el frontend del profesor habilite el input
+        # (se envía siempre; si el WS está caído, lo procesará al reconectar junto con el historial)
+        if session_manager.professor_ws:
+            await _send(session_manager.professor_ws, {"type": "input_enabled"})
 
     # Enviar también al panel (para que el cómplice vea la conversación completa)
     if session_manager.panel_ws:
@@ -791,7 +859,12 @@ async def _deliver_response(
 
 
 async def _handle_professor_vote(ws: WebSocket, answer: str):
-    """Registra el voto y finaliza la sesión."""
+    """Registra el voto y finaliza la sesión.
+
+    B3: si hay una respuesta en curso al votar, esperamos hasta 20 s a que
+    termine (sin entregarla al profesor aún); se guarda con after_vote=True.
+    Se guarda UNA sola vez al final.
+    """
     if answer not in ("ia", "humano"):
         return
     ok = await session_manager.set_vote(answer)
@@ -799,6 +872,19 @@ async def _handle_professor_vote(ws: WebSocket, answer: str):
         return
 
     sess = session_manager.session
+
+    # B3: esperar la respuesta pendiente (máximo 20 s)
+    if session_manager.response_in_progress:
+        print("[vote] Respuesta en curso al votar — esperando hasta 20 s")
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(session_manager.response_done_event.wait()),
+                timeout=20.0,
+            )
+            print("[vote] Respuesta terminó antes del límite")
+        except asyncio.TimeoutError:
+            print("[vote] Límite de 20 s alcanzado — guardando sin la respuesta pendiente")
+
     save_error = await session_manager.save_history()
     if save_error:
         if session_manager.panel_ws:

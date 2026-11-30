@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Panel — Prueba de Turing</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=20261129b">
 </head>
 <body>
   <div class="panel-layout">
@@ -15,7 +15,7 @@
         <div class="section-title">Estado del sistema</div>
         <div class="status-row"><div id="dot-panel" class="dot red"></div><span id="lbl-panel">Panel: desconectado</span></div>
         <div class="status-row"><div id="dot-model" class="dot red"></div><span id="lbl-model">Modelo: no disponible</span></div>
-        <div class="status-row"><div id="dot-professor" class="dot red"></div><span id="lbl-professor">Profesor: desconectado</span></div>
+        <div class="status-row"><div id="dot-professor" class="dot red"></div><span id="lbl-professor">Participante: desconectado</span></div>
       </div>
 
       <div>
@@ -106,7 +106,7 @@
       <h3 style="margin-bottom:0.75rem;">Tomar control — responde tú</h3>
       <textarea
         id="takeover-input"
-        placeholder="Tu respuesta (irá al profesor en lugar de la IA)…"
+        placeholder="Tu respuesta (irá al participante en lugar de la IA)…"
         rows="4"
         maxlength="1000"
         style="width:100%;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:0.6rem;font:inherit;resize:vertical;"
@@ -118,6 +118,6 @@
     </div>
   </div>
 
-  <script src="/static/panel.js"></script>
+  <script src="/static/panel.js?v=20261129b"></script>
 </body>
 </html>

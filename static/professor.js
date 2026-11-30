@@ -27,6 +27,7 @@ const screens = {
   chat:    document.getElementById("screen-chat"),
   vote:    document.getElementById("screen-vote"),
   result:  document.getElementById("screen-result"),
+  closed:  document.getElementById("screen-closed"),
 };
 const waitingMsg   = document.getElementById("waiting-msg");
 const messagesEl   = document.getElementById("messages");
@@ -38,6 +39,7 @@ const resultIcon   = document.getElementById("result-icon");
 const resultTitle  = document.getElementById("result-title");
 const resultDetail = document.getElementById("result-detail");
 const transcriptEl = document.getElementById("transcript");
+const voteStatusEl = document.getElementById("vote-status");
 
 // --- Pantallas ---
 function showScreen(name) {
@@ -107,15 +109,24 @@ document.querySelectorAll(".vote-btn").forEach(btn => {
     const answer = btn.dataset.answer;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "vote", answer }));
+      // Deshabilitar botones para evitar doble voto
+      document.querySelectorAll(".vote-btn").forEach(b => b.disabled = true);
+      // Aviso: el servidor puede tardar hasta 20 s si la IA seguía respondiendo
+      if (voteStatusEl) {
+        voteStatusEl.textContent = "Registrando tu respuesta…";
+        voteStatusEl.style.display = "block";
+      }
+    } else if (voteStatusEl) {
+      voteStatusEl.textContent = "Sin conexión. Recarga la página e intenta de nuevo.";
+      voteStatusEl.style.display = "block";
     }
-    // Deshabilitar botones para evitar doble voto
-    document.querySelectorAll(".vote-btn").forEach(b => b.disabled = true);
   });
 });
 
 // --- Pantalla de resultado ---
 function showResult(data) {
   stopTimer();
+  if (voteStatusEl) voteStatusEl.style.display = "none";
   showScreen("result");
   const correct = data.correct;
   resultIcon.textContent = correct ? "🎉" : "😔";
@@ -184,7 +195,7 @@ function handleMessage(msg) {
         timerEl.textContent = "00:00";
         showScreen("vote");
       } else if (state === "finished") {
-        // El resultado llega por mensaje "result"
+        showScreen("closed"); // abandono: sin resultado; showResult() lo sobreescribe si llega "result"
       } else {
         // waiting
         showScreen("waiting");
@@ -199,8 +210,8 @@ function handleMessage(msg) {
 
     case "message": {
       if (currentScreen === "chat" || _receivingHistory) {
-        // Asegurarse de estar en la pantalla de chat durante la reproducción del historial
-        if (_receivingHistory) showScreen("chat");
+        // No forzar la pantalla de chat al reproducir historial: el estado
+        // recibido antes ("voting" / "finished") ya eligió la pantalla correcta.
         appendMessage(msg.role, msg.content);
         // Re-habilitar input cuando llega respuesta del interlocutor (solo en tiempo real)
         if (msg.role === "interlocutor" && !_receivingHistory) {

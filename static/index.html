@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Chat — Prueba de Turing</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=20261129b">
 </head>
 <body>
   <!-- PANTALLA: ESPERA -->
@@ -65,6 +65,15 @@
         <button class="vote-btn" data-answer="humano">👤 Humano</button>
         <button class="vote-btn" data-answer="ia">🤖 Inteligencia Artificial</button>
       </div>
+      <p id="vote-status" class="muted" style="display:none">Registrando tu respuesta…</p>
+    </div>
+  </div>
+
+  <!-- PANTALLA: SESIÓN CERRADA (abandono sin voto) -->
+  <div id="screen-closed" class="screen">
+    <div class="center-card">
+      <h2>Sesión terminada</h2>
+      <p>La sesión ha concluido. Gracias por participar.</p>
     </div>
   </div>
 
@@ -81,6 +90,6 @@
     </div>
   </div>
 
-  <script src="/static/professor.js"></script>
+  <script src="/static/professor.js?v=20261129b"></script>
 </body>
 </html>

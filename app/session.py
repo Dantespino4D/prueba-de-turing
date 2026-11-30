@@ -15,9 +15,16 @@ Campos extra del historial (A1):
            "model_name", "temperature", "system_prompt_name",
            "end_time", "end_time_iso", "end_reason"
   Todas las marcas de tiempo se incluyen también en ISO 8601 (America/Mexico_City).
+
+B3:
+  - Un solo archivo por sesión (nombre fijo al primer guardado; os.replace para atomicidad).
+  - Mensajes del interlocutor marcados con after_vote:true si llegaron tras el voto.
+  - end_reason "abandono" si el profesor se desconecta ≥90 s sin votar.
 """
 import asyncio
+import hashlib
 import json
+import os
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -72,6 +79,8 @@ class Message:
     # Texto original del modelo antes del filtro (solo para source ia/ia_fallback)
     text_raw: Optional[str] = None
     burst_size: Optional[int] = None
+    # B3: True si el mensaje llegó después de que el profesor ya votó
+    after_vote: Optional[bool] = None
 
 
 @dataclass
@@ -105,7 +114,9 @@ class SessionData:
     temperature: Optional[float] = None
     system_prompt_name: Optional[str] = None
     end_time: Optional[float] = None
-    end_reason: Optional[str] = None       # "vote" | "timeout" | "reset"
+    end_reason: Optional[str] = None       # "vote" | "timeout" | "reset" | "abandono"
+    # B3: ruta fija del archivo JSON de esta sesión (asignada al primer guardado)
+    session_file: Optional[Path] = None
 
     def remaining_seconds(self) -> float:
         if self.start_time is None:
@@ -140,6 +151,19 @@ class SessionData:
             "model_name": self.model_name,
             "temperature": self.temperature,
             "system_prompt_name": self.system_prompt_name,
+            # B4: huella del prompt y parámetros realmente usados
+            "system_prompt_sha1": hashlib.sha1(config.system_prompt.encode()).hexdigest()[:8],
+            "system_prompt_chars": len(config.system_prompt),
+            "params": {
+                "temperature": config.rkllm.temperature,
+                "top_k": config.rkllm.top_k,
+                "top_p": config.rkllm.top_p,
+                "repeat_penalty": config.rkllm.repeat_penalty,
+                "max_tokens": config.rkllm.max_tokens,
+                "filter_max_words": config.timing.filter_max_words,
+                "human_max_wait": config.timing.human_max_wait,
+                "human_timeout_fallback": config.timing.human_timeout_fallback,
+            },
             # Mensajes con campos extendidos
             "history": [
                 {
@@ -152,6 +176,7 @@ class SessionData:
                     **({"delay_applied_s": round(m.delay_applied_s, 3)} if m.delay_applied_s is not None else {}),
                     **({"text_raw": m.text_raw} if m.text_raw is not None else {}),
                     **({"burst_size": m.burst_size} if m.burst_size is not None else {}),
+                    **({"after_vote": m.after_vote} if m.after_vote is not None else {}),
                 }
                 for m in self.history
             ],
@@ -189,6 +214,10 @@ class SessionManager:
         self._takeover_text: Optional[str] = None
         # Semáforo: solo un informe al modelo a la vez
         self._model_lock = asyncio.Lock()
+        # B3: evento que señala "la respuesta en curso terminó" (para esperar tras voto)
+        self.response_done_event: asyncio.Event = asyncio.Event()
+        # B3: True mientras hay una respuesta de interlocutor en generación/entrega
+        self.response_in_progress: bool = False
 
     @property
     def session(self) -> Optional[SessionData]:
@@ -219,6 +248,9 @@ class SessionManager:
             # Reiniciar el evento de takeover para la nueva sesión
             self._takeover_event.clear()
             self._takeover_text = None
+            # B3: resetear eventos de respuesta
+            self.response_done_event.clear()
+            self.response_in_progress = False
             return self._session
 
     async def start_session(self) -> bool:
@@ -244,6 +276,7 @@ class SessionManager:
         delay_applied_s: Optional[float] = None,
         text_raw: Optional[str] = None,
         burst_size: Optional[int] = None,
+        after_vote: Optional[bool] = None,
     ) -> Message:
         async with self._lock:
             msg = Message(
@@ -254,6 +287,7 @@ class SessionManager:
                 delay_applied_s=delay_applied_s,
                 text_raw=text_raw,
                 burst_size=burst_size,
+                after_vote=after_vote,
             )
             if self._session:
                 self._session.history.append(msg)
@@ -336,11 +370,17 @@ class SessionManager:
             self._human_response_text = None
             self._takeover_event.clear()
             self._takeover_text = None
+            self.response_done_event.clear()
+            self.response_in_progress = False
         return save_error
 
     async def save_history(self) -> Optional[str]:
         """
         Guarda el historial de la sesión activa en un archivo JSON.
+
+        B3: nombre de archivo fijo asignado al primer guardado;
+        escritura atómica via archivo temporal + os.replace.
+
         Retorna None si fue exitoso, o un string de error si falló.
         """
         async with self._lock:
@@ -348,15 +388,23 @@ class SessionManager:
                 return None
             data = self._session.to_dict()
 
-        try:
-            output_dir = Path(config.history.output_dir)
-            output_dir.mkdir(parents=True, exist_ok=True)
+            # B3: asignar nombre de archivo fijo la primera vez
+            if self._session.session_file is None:
+                output_dir = Path(config.history.output_dir)
+                output_dir.mkdir(parents=True, exist_ok=True)
+                timestamp = time.strftime("%Y%m%d_%H%M%S")
+                self._session.session_file = output_dir / f"sesion_{timestamp}_{data['session_id']}.json"
 
-            timestamp = time.strftime("%Y%m%d_%H%M%S")
-            filename = output_dir / f"sesion_{timestamp}_{data['session_id']}.json"
-            with open(filename, "w", encoding="utf-8") as f:
+            target = self._session.session_file
+
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Escritura atómica: escribir en .tmp y hacer os.replace
+            tmp = target.with_suffix(".tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
-            print(f"[session] Historial guardado en {filename}")
+            os.replace(tmp, target)
+            print(f"[session] Historial guardado en {target}")
         except Exception as e:
             err = f"Error al guardar historial: {e}"
             print(f"[session] {err}")

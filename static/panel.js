@@ -171,7 +171,7 @@ function updatePanelStatus(data) {
 }
 
 function updateProfessorStatus(connected) {
-  setDot(dotProfessor, lblProfessor, connected, `Profesor: ${connected ? "conectado" : "desconectado"}`);
+  setDot(dotProfessor, lblProfessor, connected, `Participante: ${connected ? "conectado" : "desconectado"}`);
 }
 
 // --- Rol ---
@@ -202,7 +202,7 @@ function updateControlButtonVisibility(role) {
   } else {
     // Estado neutro: ocultar el botón y resetear indicador
     btnTakeControl.style.display = "none";
-    roundIndicator.textContent = "Esperando mensaje del profesor…";
+    roundIndicator.textContent = "Esperando mensaje del participante…";
   }
 }
 
@@ -316,7 +316,7 @@ function handleMessage(msg) {
       } else if (state === "voting") {
         stopTimer();
         panelTimer.textContent = "00:00";
-        sessionInfo.textContent = "Esperando voto del profesor…";
+        sessionInfo.textContent = "Esperando voto del participante…";
         hideInputAreas();
       } else if (state === "finished") {
         sessionInfo.textContent = "Sesión terminada";
